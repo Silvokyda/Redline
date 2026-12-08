@@ -842,8 +842,13 @@
   // Shown only inside the studio, never exported.
   const BOARD_UI_CSS = `
 :host { display: block; }
-.rl-sec:hover { outline: 1px solid #0d99ff; outline-offset: -1px; }
-.rl-sec[data-rl-selected] { outline: 2px solid #0d99ff; outline-offset: -2px; }
+.rl-sec:hover { outline: calc(1px / var(--z, 1)) dashed rgba(13,153,255,.55); outline-offset: -1px; }
+.rl-sec[data-rl-selected] { outline: calc(1.5px / var(--z, 1)) solid rgba(13,153,255,.6); outline-offset: -1px; }
+[data-rl-hover] { outline: calc(1px / var(--z, 1)) solid #0d99ff !important; outline-offset: 0 !important; }
+[data-rl-el-sel] { outline: calc(2px / var(--z, 1)) solid #0d99ff !important; outline-offset: 0 !important; }
+[contenteditable] { outline: calc(2px / var(--z, 1)) solid #0d99ff !important; outline-offset: calc(2px / var(--z, 1)) !important; cursor: text; }
+.rl-sec[data-rl-done] * { cursor: default; }
+.rl-sec[data-rl-done] [contenteditable], .rl-sec[data-rl-done] [contenteditable] * { cursor: text; }
 .rl-ph { display: grid; place-items: center; align-content: center; gap: 14px; min-height: 160px; background:
   repeating-linear-gradient(135deg, rgba(13,153,255,.05) 0 12px, rgba(13,153,255,.09) 12px 24px); color: #3b4a5c;
   font: 500 15px/1.4 system-ui, sans-serif; border-block: 1px dashed rgba(13,153,255,.35); }
@@ -863,6 +868,8 @@
     zoom: 0.5, panX: 40, panY: 80, frames: { original: true, desktop: true, mobile: true },
     usage: { input: 0, output: 0, calls: 0 },
     sheets: null, boards: {},
+    // Element editing: the selected element (as its node in the section template), text being edited, undo history.
+    sel: null, editing: null, history: [], future: [], lastCk: null,
   };
 
   function makeSheet(text) {
@@ -944,6 +951,33 @@
 .rls-status { position: absolute; left: 12px; bottom: 12px; background: #2c2c2cee; border: 1px solid #3a3a3a; border-radius: 8px; padding: 8px 12px; max-width: 60%; }
 .rls-status:empty { display: none; }
 .rls-hint { position: absolute; right: 12px; bottom: 12px; color: #777; pointer-events: none; }
+.rls-tree { padding-bottom: 6px; border-bottom: 1px solid #3a3a3a; }
+.rls-el { padding-top: 4px; padding-bottom: 4px; }
+.rls-glyph { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: 3px; background: #3a3a3a;
+  color: #bdbdbd; font: 600 9px/1 system-ui, sans-serif; font-style: normal; }
+.rls-el[aria-current="true"] .rls-glyph { background: #0d99ff; color: #fff; }
+.rls-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 4px; }
+.rls-crumbs i { color: #6f6f6f; font-style: normal; }
+.rls-crumb { border: 0; background: transparent; color: #a8a8a8; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
+.rls-crumb:hover { background: #383838; color: #e6e6e6; }
+.rls-crumb[aria-current="true"] { color: #fff; background: #0d99ff33; }
+.rls-f { display: grid; gap: 3px; min-width: 0; margin-top: 6px; }
+.rls-f > span { color: #8f8f8f; font-size: 11px; }
+.rls-f input, .rls-f select { width: 100%; min-width: 0; background: #1e1e1e; border: 1px solid #4a4a4a; border-radius: 5px; padding: 5px 7px; }
+.rls-f input:hover, .rls-f select:hover { border-color: #5c5c5c; }
+.rls-f input:focus, .rls-f select:focus { border-color: #0d99ff; outline: none; }
+.rls-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+.rls-color { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.rls-color input[type=color] { width: 24px; height: 24px; padding: 0; border: 1px solid #555; border-radius: 4px; background: none; cursor: pointer; flex: none; }
+.rls-color span { flex: 1; color: #cfcfcf; }
+.rls-tokens { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; }
+.rls-tok { width: 18px; height: 18px; border-radius: 4px; border: 1px solid #5a5a5a; cursor: pointer; padding: 0; }
+.rls-tok:hover { outline: 2px solid #0d99ff; outline-offset: 1px; }
+.rls-seg { display: flex; gap: 2px; background: #383838; border-radius: 6px; padding: 2px; margin-top: 8px; }
+.rls-seg .rls-btn { flex: 1; }
+.rls-btn.danger { border: 1px solid #6b2a24; color: #ff8a7a; }
+.rls-btn.danger:hover { background: #4a1f1b; }
+.rls textarea[data-field] { min-height: 56px; }
 `;
 
   function el(tag, cls, html) {
@@ -977,13 +1011,17 @@
           <button class="rls-btn" data-act="zoom-in" aria-label="Zoom in">+</button>
           <button class="rls-btn" data-act="fit">Fit</button>
         </div>
+        <div class="rls-group" role="group" aria-label="History">
+          <button class="rls-btn" data-act="undo" aria-label="Undo" title="Undo (Ctrl + Z)">↶</button>
+          <button class="rls-btn" data-act="redo" aria-label="Redo" title="Redo (Ctrl + Shift + Z)">↷</button>
+        </div>
         <button class="rls-btn ghost" data-act="copy-html">Copy HTML</button>
         <button class="rls-btn primary" data-act="export-html">Export HTML</button>
         <button class="rls-btn" data-act="close" aria-label="Close Studio and return to the page">Close</button>
       </div>
       <nav class="rls-side rls-left" aria-label="Layers"></nav>
       <div class="rls-canvas" tabindex="-1"><div class="rls-world"></div><div class="rls-status" role="status"></div>
-        <div class="rls-hint">Scroll to pan · Ctrl + scroll to zoom · Space + drag to move</div></div>
+        <div class="rls-hint">Click to select · Double-click to edit text · Scroll to pan · Ctrl + scroll to zoom</div></div>
       <aside class="rls-side rls-right" aria-label="Inspector"></aside>`;
     root.appendChild(app);
     document.documentElement.appendChild(host);
@@ -1080,6 +1118,9 @@
         S.boards[key].secs.set(sec.id, node);
       }
       shadow.addEventListener("click", onBoardClick, true);
+      shadow.addEventListener("dblclick", onBoardDblClick, true);
+      shadow.addEventListener("pointerover", onBoardHover, true);
+      body.addEventListener("pointerleave", () => { S.hover?.removeAttribute("data-rl-hover"); S.hover = null; });
       shadow.addEventListener("submit", (e) => e.preventDefault(), true);
     }
     adoptBoardSheets();
@@ -1109,23 +1150,66 @@
       const node = S.boards[key]?.secs.get(sid);
       if (!node) continue;
       node.dataset.rlName = sec.name;
-      if (built?.status === "done" && built.node) {
+      const done = built?.status === "done" && built.node;
+      node.toggleAttribute("data-rl-done", !!done);
+      if (done) {
         node.replaceChildren(...[...built.node.childNodes].map((n) => document.importNode(n, true)));
       } else {
         node.innerHTML = placeholder(sec, built);
       }
     }
+    if (S.editing?.sid === sid) S.editing = null;
+    if (S.sel?.sid === sid) markSelection();
+  }
+
+  // The element a click lands on: the deepest editable element, but a whole icon rather than its paths.
+  function boardTarget(path, secNode) {
+    let target = path.find((n) => n.nodeType === 1 && n.hasAttribute?.("data-rl-n") && secNode.contains(n));
+    const svg = target?.closest?.("svg");
+    if (svg && secNode.contains(svg) && svg.hasAttribute("data-rl-n")) target = svg;
+    return target || null;
   }
 
   function onBoardClick(event) {
     const path = event.composedPath();
-    if (path.some((n) => n.tagName === "A" || n.tagName === "BUTTON" || (n.tagName === "INPUT" && /submit|button|image/.test(n.type)))) event.preventDefault();
-    const node = path.find((n) => n.dataset?.rlSection);
-    if (node) select(node.dataset.rlSection, { scroll: false });
+    if (S.editing && path.includes(S.editing.node)) return;
+    if (path.some((n) => n.tagName === "A" || n.tagName === "BUTTON" || n.tagName === "LABEL" || (n.tagName === "INPUT" && /submit|button|image|checkbox|radio/.test(n.type)))) event.preventDefault();
+    const secNode = path.find((n) => n.dataset?.rlSection);
+    if (!secNode) return;
+    if (S.editing) commitTextEdit();
+    const sid = secNode.dataset.rlSection;
+    const target = S.built.get(sid)?.status === "done" ? boardTarget(path, secNode) : null;
+    selectElement(sid, target ? tplFor(sid, target) : null);
+  }
+
+  function onBoardDblClick(event) {
+    const path = event.composedPath();
+    const secNode = path.find((n) => n.dataset?.rlSection);
+    if (!secNode || S.built.get(secNode.dataset.rlSection)?.status !== "done") return;
+    const target = boardTarget(path, secNode);
+    const textNode = target && textTarget(target, secNode);
+    if (!textNode) return;
+    event.preventDefault();
+    const sid = secNode.dataset.rlSection;
+    selectElement(sid, tplFor(sid, textNode));
+    startTextEdit(sid, textNode);
+  }
+
+  function onBoardHover(event) {
+    const path = event.composedPath();
+    const secNode = path.find((n) => n.dataset?.rlSection);
+    const target = secNode && S.built.get(secNode.dataset.rlSection)?.status === "done" ? boardTarget(path, secNode) : null;
+    if (S.hover === target) return;
+    S.hover?.removeAttribute("data-rl-hover");
+    S.hover = target;
+    if (target && !target.hasAttribute("data-rl-el-sel") && !target.isContentEditable) target.setAttribute("data-rl-hover", "");
   }
 
   function select(sid, { scroll = true } = {}) {
+    if (!sid || (S.sel && S.sel.sid !== sid)) S.sel = null;
+    if (S.editing && S.editing.sid !== sid) commitTextEdit();
     S.selected = sid;
+    markSelection();
     for (const key of ["desktop", "mobile"]) {
       for (const [id, node] of S.boards[key]?.secs || []) node.toggleAttribute("data-rl-selected", id === sid);
     }
@@ -1161,6 +1245,212 @@
     renderInspector();
   }
 
+  // ---------------------------------------------------------------- element editing
+  // Edits go into the section template (built.node); the frames are copies of it.
+  const sectionRoot = (sid) => S.built.get(sid)?.node || null;
+  function tplFor(sid, boardNode) {
+    const n = boardNode?.getAttribute?.("data-rl-n");
+    return n == null ? null : sectionRoot(sid)?.querySelector(`[data-rl-n="${n}"]`) || null;
+  }
+  function boardNodesFor(sel) {
+    const n = sel?.tpl?.getAttribute("data-rl-n");
+    if (n == null) return [];
+    return ["desktop", "mobile"].map((k) => S.boards[k]?.secs.get(sel.sid)?.querySelector(`[data-rl-n="${n}"]`)).filter(Boolean);
+  }
+  function reindex(sid) {
+    let n = 0;
+    for (const node of sectionRoot(sid)?.querySelectorAll("*") || []) node.setAttribute("data-rl-n", n++);
+  }
+  function markSelection() {
+    if (S.sel && !sectionRoot(S.sel.sid)?.contains(S.sel.tpl)) S.sel = null;
+    for (const key of ["desktop", "mobile"]) {
+      S.boards[key]?.shadow?.querySelectorAll("[data-rl-el-sel]").forEach((n) => n.removeAttribute("data-rl-el-sel"));
+    }
+    for (const n of boardNodesFor(S.sel)) { n.setAttribute("data-rl-el-sel", ""); n.removeAttribute("data-rl-hover"); }
+  }
+  function selectElement(sid, tpl) {
+    S.sel = tpl ? { sid, tpl } : null;
+    if (S.selected !== sid) { select(sid, { scroll: false }); return; }
+    markSelection();
+    renderLayers();
+    renderInspector();
+  }
+  function afterEdit(sid) {
+    renderSection(sid);
+    markSelection();
+    renderLayers();
+    renderInspector();
+  }
+
+  // Undo history: a snapshot of the section before each change. Repeated changes to the same field merge.
+  function checkpoint(sid, key = "") {
+    const now = Date.now();
+    const id = `${sid}:${key}`;
+    if (key && S.lastCk?.id === id && now - S.lastCk.t < 1200) { S.lastCk.t = now; return; }
+    S.lastCk = { id, t: now };
+    S.history.push({ sid, html: sectionRoot(sid).innerHTML, n: S.sel?.sid === sid ? S.sel.tpl.getAttribute("data-rl-n") : null });
+    if (S.history.length > 100) S.history.shift();
+    S.future = [];
+  }
+  function undoRedo(redo) {
+    const from = redo ? S.future : S.history, to = redo ? S.history : S.future;
+    const entry = from.pop();
+    if (!entry) return setStatus(redo ? "Nothing to redo." : "Nothing to undo.");
+    const root = sectionRoot(entry.sid);
+    if (!root) return;
+    if (S.editing) cancelTextEdit();
+    to.push({ sid: entry.sid, html: root.innerHTML, n: S.sel?.sid === entry.sid ? S.sel.tpl.getAttribute("data-rl-n") : null });
+    root.innerHTML = entry.html;
+    S.lastCk = null;
+    const tpl = entry.n != null ? root.querySelector(`[data-rl-n="${entry.n}"]`) : null;
+    S.sel = tpl ? { sid: entry.sid, tpl } : null;
+    if (S.selected !== entry.sid) S.selected = entry.sid;
+    afterEdit(entry.sid);
+    setStatus(redo ? "Redone." : "Undone.");
+  }
+
+  const ownText = (n) => [...n.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim());
+  // The element whose words a double-click edits: the clicked element or its nearest ancestor with text,
+  // else its first descendant with text.
+  function textTarget(node, secNode) {
+    if (node.matches("input, select, textarea, img, svg, table, video")) return null;
+    for (let n = node; n && n !== secNode; n = n.parentElement) {
+      if (n.closest("svg")) continue;
+      if (ownText(n)) return n;
+    }
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (t.textContent.trim() && !t.parentElement.closest("svg")) return t.parentElement;
+    }
+    return null;
+  }
+
+  function startTextEdit(sid, node) {
+    if (S.editing) commitTextEdit();
+    S.editing = { sid, node, before: node.innerHTML };
+    node.removeAttribute("data-rl-hover");
+    node.setAttribute("contenteditable", "plaintext-only");
+    node.setAttribute("spellcheck", "false");
+    node.addEventListener("blur", () => { if (S.editing?.node === node) commitTextEdit(); }, { once: true });
+    node.focus({ preventScroll: true });
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch { /* selection inside a shadow root is best effort */ }
+    setStatus("Editing text. Enter to save, Esc to cancel, Shift + Enter for a new line.");
+  }
+
+  function commitTextEdit() {
+    const ed = S.editing;
+    if (!ed) return;
+    S.editing = null;
+    const { sid, node } = ed;
+    node.removeAttribute("contenteditable");
+    node.removeAttribute("spellcheck");
+    const tpl = tplFor(sid, node);
+    const html = node.innerHTML.replace(/\n/g, "<br>");
+    if (!tpl || html === ed.before) { setStatus(""); return; }
+    // Icons and inline formatting stay; runtime attributes are dropped by the sanitizer.
+    const fresh = sanitizeTree(parseBody(html));
+    checkpoint(sid);
+    tpl.replaceChildren(...[...fresh.childNodes].map((c) => tpl.ownerDocument.importNode(c, true)));
+    reindex(sid);
+    afterEdit(sid);
+    setStatus("Text updated.");
+  }
+
+  function cancelTextEdit() {
+    const ed = S.editing;
+    if (!ed) return;
+    S.editing = null;
+    ed.node.removeAttribute("contenteditable");
+    ed.node.removeAttribute("spellcheck");
+    ed.node.innerHTML = ed.before;
+    setStatus("");
+  }
+
+  function elementAction(act) {
+    const sel = S.sel;
+    if (!sel) return;
+    const { sid, tpl } = sel;
+    const root = sectionRoot(sid);
+    if (act === "parent") {
+      const parent = tpl.parentElement;
+      selectElement(sid, parent && parent !== root ? parent : null);
+      return;
+    }
+    if (act === "edit-text") {
+      const node = boardNodesFor(sel)[0];
+      const secNode = S.boards.desktop?.secs.get(sid) || S.boards.mobile?.secs.get(sid);
+      const target = node && textTarget(node, secNode);
+      if (target) { selectElement(sid, tplFor(sid, target)); startTextEdit(sid, boardNodesFor(S.sel)[0]); }
+      return;
+    }
+    if (act === "up" && !tpl.previousElementSibling) return;
+    if (act === "down" && !tpl.nextElementSibling) return;
+    checkpoint(sid);
+    if (act === "delete") {
+      const next = tpl.nextElementSibling || tpl.previousElementSibling || (tpl.parentElement !== root ? tpl.parentElement : null);
+      tpl.remove();
+      S.sel = next ? { sid, tpl: next } : null;
+    } else if (act === "duplicate") {
+      const copy = tpl.cloneNode(true);
+      tpl.after(copy);
+      S.sel = { sid, tpl: copy };
+    } else if (act === "up") tpl.previousElementSibling.before(tpl);
+    else if (act === "down") tpl.nextElementSibling.after(tpl);
+    else if (act === "clear-style") tpl.removeAttribute("style");
+    reindex(sid);
+    afterEdit(sid);
+  }
+
+  // A style change goes on the template and, for instant feedback, straight onto the frames.
+  function setElementStyle(prop, value) {
+    const sel = S.sel;
+    if (!sel) return;
+    checkpoint(sel.sid, prop);
+    const targets = [sel.tpl, ...boardNodesFor(sel)];
+    for (const t of targets) {
+      if (value === "" || value == null) t.style.removeProperty(prop);
+      else t.style.setProperty(prop, value);
+      if (prop === "border-width" && parseFloat(value) > 0 && !t.style.borderStyle) t.style.setProperty("border-style", "solid");
+    }
+  }
+
+  function setElementField(field, value) {
+    const sel = S.sel;
+    if (!sel) return;
+    const { sid, tpl } = sel;
+    checkpoint(sid, field);
+    if (field === "text") {
+      // Keep icons; replace the words.
+      const icons = [...tpl.children].filter((c) => c.tagName.toLowerCase() === "svg");
+      const lines = String(value).split("\n");
+      const parts = lines.flatMap((line, i) => (i ? [tpl.ownerDocument.createElement("br"), tpl.ownerDocument.createTextNode(line)] : [tpl.ownerDocument.createTextNode(line)]));
+      tpl.replaceChildren(...icons, ...parts);
+      reindex(sid);
+      renderSection(sid);
+      markSelection();
+      renderLayers();
+      return;
+    }
+    if (field === "href") {
+      const url = absUrl(value);
+      if (url) tpl.setAttribute("href", url); else if (!value) tpl.removeAttribute("href");
+    } else if (field === "src") {
+      const url = absUrl(value, { image: true });
+      if (url) tpl.setAttribute("src", url);
+    } else if (field === "alt" || field === "placeholder") {
+      tpl.setAttribute(field, String(value).slice(0, 300));
+    }
+    for (const n of boardNodesFor(sel)) for (const a of ["href", "src", "alt", "placeholder"]) {
+      if (tpl.hasAttribute(a)) n.setAttribute(a, tpl.getAttribute(a)); else n.removeAttribute(a);
+    }
+  }
+
   // ---------------------------------------------------------------- canvas view
   function applyView() {
     if (!S.ui) return;
@@ -1190,15 +1480,33 @@
   let spaceDown = false;
   function onKey(e) {
     if (!S.visible) return;
-    const typing = e.composedPath().some((n) => n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.tagName === "SELECT");
+    if (S.editing) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelTextEdit(); return; }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); commitTextEdit(); return; }
+      e.stopPropagation(); // keep the host page's shortcuts out of the text being typed
+      return;
+    }
+    const typing = e.composedPath().some((n) => n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.tagName === "SELECT" || n.isContentEditable);
     if (e.key === "Escape") {
       e.stopPropagation();
       if (typing) { S.root.activeElement?.blur(); return; }
+      if (S.sel) { elementAction("parent"); return; }
       if (S.selected) { select(null, { scroll: false }); return; }
       hide();
       return;
     }
     if (typing) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.stopPropagation(); undoRedo(e.shiftKey); return; }
+    if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); e.stopPropagation(); undoRedo(true); return; }
+    if (S.sel) {
+      const act = (e.key === "Delete" || e.key === "Backspace") ? "delete"
+        : mod && e.key.toLowerCase() === "d" ? "duplicate"
+        : e.altKey && e.key === "ArrowUp" ? "up"
+        : e.altKey && e.key === "ArrowDown" ? "down"
+        : e.key === "Enter" ? "edit-text" : null;
+      if (act) { e.preventDefault(); e.stopPropagation(); elementAction(act); return; }
+    }
     if (e.code === "Space") { spaceDown = true; S.ui.canvas.classList.add("space"); e.preventDefault(); e.stopPropagation(); }
     const box = S.ui.canvas.getBoundingClientRect();
     if ((e.ctrlKey || e.metaKey) && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAt(1.25, box.width / 2, box.height / 2); }
@@ -1259,8 +1567,16 @@
         fit();
         return;
       }
-      if (button.dataset.sid) { select(button.dataset.sid); return; }
+      if (button.dataset.elN != null) {
+        const tpl = sectionRoot(S.selected)?.querySelector(`[data-rl-n="${button.dataset.elN}"]`);
+        selectElement(S.selected, tpl || null);
+        return;
+      }
+      if (button.dataset.elAct) { elementAction(button.dataset.elAct); return; }
+      if (button.dataset.prop) { setElementStyle(button.dataset.prop, button.dataset.value); renderInspector(); return; }
+      if (button.dataset.sid) { S.sel = null; select(button.dataset.sid); return; }
       const act = button.dataset.act;
+      if (act === "undo" || act === "redo") { undoRedo(act === "redo"); return; }
       const box = canvas.getBoundingClientRect();
       if (act === "close") hide();
       else if (act === "zoom-in") zoomAt(1.25, box.width / 2, box.height / 2);
@@ -1273,7 +1589,18 @@
       else if (act === "copy-section") copySection(S.selected);
     });
     app.addEventListener("input", (e) => {
-      const key = e.target.dataset?.token;
+      const t = e.target;
+      if (t.dataset?.prop && t.tagName !== "BUTTON") {
+        let value = t.value;
+        if (value !== "" && t.dataset.scale) value = String(Math.round(parseFloat(value) * parseFloat(t.dataset.scale) * 100) / 100);
+        else if (value !== "" && t.dataset.unit) value += t.dataset.unit;
+        setElementStyle(t.dataset.prop, value);
+        const label = t.parentElement.querySelector(":scope > span");
+        if (t.type === "color" && label && t.dataset.prop !== "border-color") label.textContent = t.value;
+        return;
+      }
+      if (t.dataset?.field && t.dataset.field !== "href" && t.dataset.field !== "src") { setElementField(t.dataset.field, t.value); return; }
+      const key = t.dataset?.token;
       if (!key) return;
       S.tokens.colors[key] = e.target.value;
       S.sheets.tokens.replaceSync(tokenCss(S.tokens));
@@ -1281,6 +1608,8 @@
       if (label) label.textContent = `${key} ${e.target.value}`;
     });
     app.addEventListener("change", (e) => {
+      const field = e.target.dataset?.field;
+      if (field === "href" || field === "src") { setElementField(field, e.target.value.trim()); return; }
       if (e.target.dataset?.token) runChecksAll();
     });
     addEventListener("keydown", onKey, true);
@@ -1295,13 +1624,148 @@
       S.sections.map((sec) => {
         const b = S.built.get(sec.id);
         const layout = b?.layout || S.plan?.sections?.find((p) => p.id === sec.id)?.layout || "";
-        return `<button class="rls-layer" data-sid="${sec.id}" aria-current="${S.selected === sec.id}">
+        const row = `<button class="rls-layer" data-sid="${sec.id}" aria-current="${S.selected === sec.id && !S.sel}">
           <i class="rls-dot ${b?.status || ""}" aria-label="${esc(b?.status || "queued")}"></i><span>${esc(sec.name)}</span><small>${esc(layout)}</small></button>`;
+        return S.selected === sec.id && b?.status === "done" ? row + `<div class="rls-tree">${elementTree(sec.id)}</div>` : row;
       }).join("");
+    S.ui.layers.querySelector('.rls-el[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+
+  const KINDS = {
+    h1: "Heading 1", h2: "Heading 2", h3: "Heading 3", h4: "Heading 4", h5: "Heading 5", h6: "Heading 6", p: "Text", span: "Text",
+    strong: "Text", small: "Text", a: "Link", button: "Button", img: "Image", svg: "Icon", input: "Input", select: "Select",
+    textarea: "Text area", label: "Label", table: "Table", ul: "List", ol: "List", li: "List item", nav: "Nav", header: "Header",
+    footer: "Footer", section: "Section", form: "Form", figure: "Figure", td: "Cell", th: "Header cell", tr: "Row",
+  };
+  const elementKind = (n) => KINDS[n.tagName.toLowerCase()] || "Frame";
+  function elementLabel(n) {
+    const cls = (n.getAttribute("class") || "").split(/\s+/).find((c) => c && !c.startsWith("rl-")) || "";
+    const words = ownText(n) || /^(a|button|h[1-6]|p|li|label|td|th)$/i.test(n.tagName) ? clean(n.textContent).slice(0, 30) : "";
+    return { kind: elementKind(n), name: words || (cls ? `.${cls}` : "") };
+  }
+  // Plain words of an element, with line breaks, ignoring icons.
+  function plainText(n) {
+    let out = "";
+    for (const c of n.childNodes) {
+      if (c.nodeType === 3) out += c.textContent;
+      else if (c.nodeType === 1 && c.tagName.toLowerCase() === "br") out += "\n";
+      else if (c.nodeType === 1 && c.tagName.toLowerCase() !== "svg") out += plainText(c);
+    }
+    return out.replace(/[ \t]+/g, " ").trim();
+  }
+
+  function elementTree(sid) {
+    const root = sectionRoot(sid);
+    if (!root) return "";
+    const rows = [];
+    const walk = (node, depth) => {
+      for (const child of node.children) {
+        if (rows.length >= 300) return;
+        const { kind, name } = elementLabel(child);
+        const current = S.sel?.tpl === child;
+        rows.push(`<button class="rls-layer rls-el" data-el-n="${child.getAttribute("data-rl-n")}" aria-current="${current}" style="padding-left:${22 + depth * 12}px">
+          <i class="rls-glyph">${esc(kind.slice(0, 1))}</i><span>${esc(name || kind)}</span><small>${esc(name ? kind : "")}</small></button>`);
+        if (!/^(svg|table|select)$/i.test(child.tagName)) walk(child, depth + 1);
+      }
+    };
+    walk(root, 0);
+    return rows.join("");
+  }
+
+  function renderElementInspector() {
+    const { sid, tpl } = S.sel;
+    const sec = S.sections.find((s) => s.id === sid);
+    const node = boardNodesFor(S.sel)[0];
+    const cs = node ? getComputedStyle(node) : null;
+    const tag = tpl.tagName.toLowerCase();
+    const root = sectionRoot(sid);
+    const chain = [];
+    for (let n = tpl; n && n !== root; n = n.parentElement) chain.unshift(n);
+    const crumbs = chain.slice(-4).map((n) => `<button class="rls-crumb" data-el-n="${n.getAttribute("data-rl-n")}" aria-current="${n === tpl}">${esc(elementKind(n))}</button>`).join("<i>›</i>");
+    const px = (v) => (cs ? Math.round(parseFloat(v) || 0) : "");
+    const colorOf = (v) => { const c = rgba(v); return c && c.a > 0.02 ? hex(c) : ""; };
+    const tokens = (prop) => `<div class="rls-tokens">${Object.keys(S.tokens.colors).map((k) =>
+      `<button class="rls-tok" data-prop="${prop}" data-value="var(--color-${kebab(k)})" title="${k}" aria-label="${prop} ${k}" style="background:${esc(S.tokens.colors[k])}"></button>`).join("")}</div>`;
+    const field = (label, control) => `<label class="rls-f"><span>${label}</span>${control}</label>`;
+    const num = (prop, value, { unit = "px", min = 0, max = 400, step = 1, scale } = {}) =>
+      `<input type="number" data-prop="${prop}" data-unit="${unit}" ${scale ? `data-scale="${scale}"` : ""} min="${min}" max="${max}" step="${step}" value="${value}">`;
+    const seg = (prop, options, current) => `<div class="rls-seg">${options.map(([value, label]) =>
+      `<button class="rls-btn" data-prop="${prop}" data-value="${value}" aria-pressed="${current === value}">${label}</button>`).join("")}</div>`;
+    const textOnly = !/^(input|select|textarea|img|svg|table|video|tr|tbody|thead)$/.test(tag) &&
+      ![...tpl.children].some((c) => !/^(svg|br|strong|b|em|i|span|small|u|s|code|mark)$/i.test(c.tagName)) && clean(tpl.textContent);
+    const isBox = cs && /flex|grid/.test(cs.display);
+    const fill = cs ? colorOf(cs.backgroundColor) : "";
+    const ink = cs ? colorOf(cs.color) : "";
+    const weight = cs ? String(Math.round(+cs.fontWeight / 100) * 100) : "";
+    const lh = cs ? (cs.lineHeight === "normal" ? "" : (parseFloat(cs.lineHeight) / parseFloat(cs.fontSize)).toFixed(2)) : "";
+
+    S.ui.inspector.innerHTML = `
+      <div class="rls-h">${esc(elementKind(tpl))} <small>${esc(sec?.name || "")}</small></div>
+      <div class="rls-sec"><div class="rls-crumbs">${crumbs}</div>
+        <div class="rls-row">
+          <button class="rls-btn ghost" data-el-act="parent" title="Esc">Select parent</button>
+          ${textOnly ? `<button class="rls-btn ghost" data-el-act="edit-text" title="Enter or double-click">Edit text</button>` : ""}
+        </div></div>
+      ${textOnly || tag === "a" || tag === "img" || /^(input|textarea)$/.test(tag) ? `<div class="rls-h">Content</div><div class="rls-sec">
+        ${textOnly ? `<textarea data-field="text" aria-label="Text">${esc(plainText(tpl))}</textarea>` : ""}
+        ${tag === "a" ? field("Link", `<input type="url" data-field="href" value="${esc(tpl.getAttribute("href") || "")}" placeholder="https://">`) : ""}
+        ${tag === "img" ? field("Alt text", `<input type="text" data-field="alt" value="${esc(tpl.getAttribute("alt") || "")}">`) + field("Image URL", `<input type="url" data-field="src" value="${esc(tpl.getAttribute("src") || "")}">`) : ""}
+        ${/^(input|textarea)$/.test(tag) ? field("Placeholder", `<input type="text" data-field="placeholder" value="${esc(tpl.getAttribute("placeholder") || "")}">`) : ""}
+      </div>` : ""}
+      <div class="rls-h">Fill</div>
+      <div class="rls-sec">
+        <div class="rls-color"><input type="color" data-prop="background-color" value="${fill || "#ffffff"}" aria-label="Fill color"><span>${fill || "None"}</span>
+          <button class="rls-btn" data-prop="background-color" data-value="transparent">None</button></div>
+        ${tokens("background-color")}
+      </div>
+      <div class="rls-h">Text</div>
+      <div class="rls-sec">
+        <div class="rls-color"><input type="color" data-prop="color" value="${ink || "#000000"}" aria-label="Text color"><span>${ink}</span></div>
+        ${tokens("color")}
+        <div class="rls-grid">
+          ${field("Size", num("font-size", px(cs?.fontSize), { min: 8, max: 160 }))}
+          ${field("Weight", `<select data-prop="font-weight">${[300, 400, 500, 600, 700, 800, 900].map((w) => `<option value="${w}" ${String(w) === weight ? "selected" : ""}>${w}</option>`).join("")}</select>`)}
+          ${field("Line height", num("line-height", lh, { unit: "", min: 0.8, max: 3, step: 0.05 }))}
+          ${field("Letter sp.", num("letter-spacing", cs ? (parseFloat(cs.letterSpacing) || 0) : 0, { min: -10, max: 20, step: 0.1 }))}
+        </div>
+        ${seg("text-align", [["left", "Left"], ["center", "Center"], ["right", "Right"]], cs?.textAlign === "start" ? "left" : cs?.textAlign)}
+      </div>
+      <div class="rls-h">Layout</div>
+      <div class="rls-sec">
+        <div class="rls-grid">
+          ${field("Padding ↕", num("padding-block", px(cs?.paddingTop)))}
+          ${field("Padding ↔", num("padding-inline", px(cs?.paddingLeft)))}
+          ${field("Margin ↕", num("margin-block", px(cs?.marginTop), { min: -200 }))}
+          ${isBox ? field("Gap", num("gap", px(cs?.rowGap || cs?.gap))) : ""}
+        </div>
+        ${field("Width", `<select data-prop="width"><option value="">Auto</option><option value="100%">Fill container</option><option value="fit-content">Hug contents</option></select>`)}
+        ${isBox ? seg("flex-direction", [["row", "Row"], ["column", "Column"]], cs.flexDirection) : ""}
+        ${isBox ? `<div class="rls-grid">${field("Align", `<select data-prop="align-items">${["", "flex-start", "center", "flex-end", "stretch", "baseline"].map((v) => `<option value="${v}" ${cs.alignItems === v ? "selected" : ""}>${v || "—"}</option>`).join("")}</select>`)}
+          ${field("Justify", `<select data-prop="justify-content">${["", "flex-start", "center", "flex-end", "space-between"].map((v) => `<option value="${v}" ${cs.justifyContent === v ? "selected" : ""}>${v || "—"}</option>`).join("")}</select>`)}</div>` : ""}
+      </div>
+      <div class="rls-h">Appearance</div>
+      <div class="rls-sec">
+        <div class="rls-grid">
+          ${field("Radius", num("border-radius", px(cs?.borderTopLeftRadius)))}
+          ${field("Opacity %", num("opacity", cs ? Math.round(+cs.opacity * 100) : 100, { unit: "", max: 100, scale: 0.01 }))}
+          ${field("Border", num("border-width", px(cs?.borderTopWidth), { max: 20 }))}
+          ${field("Shadow", `<select data-prop="box-shadow"><option value="">Keep</option><option value="none">None</option><option value="var(--shadow)">Design shadow</option></select>`)}
+        </div>
+        <div class="rls-color"><input type="color" data-prop="border-color" value="${(cs && colorOf(cs.borderTopColor)) || "#e2e6ec"}" aria-label="Border color"><span>Border color</span></div>
+      </div>
+      <div class="rls-h">Arrange</div>
+      <div class="rls-sec"><div class="rls-row">
+        <button class="rls-btn ghost" data-el-act="up" title="Alt + ↑">Move up</button>
+        <button class="rls-btn ghost" data-el-act="down" title="Alt + ↓">Move down</button>
+        <button class="rls-btn ghost" data-el-act="duplicate" title="Ctrl + D">Duplicate</button>
+        <button class="rls-btn ghost" data-el-act="clear-style">Reset styles</button>
+        <button class="rls-btn danger" data-el-act="delete" title="Delete">Delete</button>
+      </div></div>`;
   }
 
   function renderInspector() {
     if (!S.ui) return;
+    if (S.sel && S.selected === S.sel.sid && sectionRoot(S.sel.sid)?.contains(S.sel.tpl)) return renderElementInspector();
     const sec = S.sections.find((s) => s.id === S.selected);
     if (sec) return renderSectionInspector(sec);
     const t = S.tokens;
@@ -1689,6 +2153,10 @@
       if (token !== S.token) return;
       addUsage(res.usage);
       S.built.set(sec.id, { status: "done", ...assembleSection(sec, res.plan) });
+      // Undo steps for the old version no longer fit the new markup and CSS.
+      S.history = S.history.filter((h) => h.sid !== sec.id);
+      S.future = S.future.filter((h) => h.sid !== sec.id);
+      if (S.sel?.sid === sec.id) S.sel = null;
       adoptBoardSheets();
       renderSection(sec.id);
       await twoFrames();
