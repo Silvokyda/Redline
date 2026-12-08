@@ -100,7 +100,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const target = sender.documentId
     ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
     : { tabId: sender.tab.id };
-  chrome.scripting.executeScript({ target, files: ["design-skills.js", "content.js"] })
+  chrome.scripting.executeScript({ target, files: ["design-skills.js", "redline-studio.js", "content.js"] })
     .then(() => reply(true), (error) => reply({ error: String(error?.message || error) }));
   return true;
 });

@@ -59,10 +59,12 @@ async function testKey() {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "redline-ai") return;
   port.onMessage.addListener(async (msg) => {
-    if (msg?.type !== "redesign" && msg?.type !== "review") return;
+    if (!["redesign", "review", "studio-plan", "studio-section"].includes(msg?.type)) return;
     try {
       const result = msg.type === "review"
         ? await reviewPage(msg.page, msg.screenshot, msg.brief, msg.skillId, msg.includeMobile)
+        : msg.type === "studio-plan" ? await studioPlan(msg)
+        : msg.type === "studio-section" ? await studioSection(msg)
         : await redesign(msg.page, msg.screenshot, msg.brief, msg.skillId, msg.includeMobile);
       port.postMessage({ ok: true, ...result });
     } catch (err) {
@@ -94,7 +96,7 @@ function activeKey(s) {
   return s.provider === "openai" ? s.openaiKey : s.anthropicKey;
 }
 
-const SYSTEM_PROMPT = `You are a senior product designer and product manager reviewing a live web page. You receive a screenshot and a JSON list of visible elements with text, dimensions, parent/child relationships, and current visual/layout styles.
+const SYSTEM_PROMPT = `You are a senior product designer and product manager reviewing a live web page. You receive a clean screenshot and a compact JSON list of page elements with text, dimensions, parent/child relationships, and non-default visual/layout style hints. Omitted style fields are inherited or browser defaults; use the screenshot and surrounding elements to understand the page.
 
 Think about the user's primary task, the page's audience, information hierarchy, content clarity, and the path to the main action. Produce a cohesive, usable redesign: adjust typography, page/section layout, content grouping, responsive behavior, spacing, and colors when those changes help. Use the element relationships to target the right container or component. Keep the brand recognizable and preserve working controls, meaning, and content order. Do not invent product facts, features, prices, guarantees, or claims.
 
@@ -149,9 +151,9 @@ async function redesign(page, screenshot, brief, skillId, includeMobile) {
   }
 }
 
-const REVIEW_PROMPT = `You are reviewing the result of a live webpage redesign. You receive a fresh screenshot and a fresh element/layout summary after the changes have been applied. Check whether the page is visually coherent, readable, faithful to its existing brand and purpose, and whether key sections, text, and controls still fit and remain in the right order. Also check for obvious AI-style clichés such as gratuitous emoji icons, decorative gradients that conflict with the brand, repeated identical cards, all-caps labels used only as decoration, filler copy, and mismatched icon styles. Mention only patterns visible in this page and offer a concrete alternative; do not invent issues.
+const REVIEW_PROMPT = `You are reviewing the result of a live webpage redesign. You receive a clean screenshot and a compact element/layout summary after changes have been applied. Omitted style fields are inherited or browser defaults. Check whether the page is visually coherent, readable, faithful to its existing brand and purpose, and whether key sections, text, and controls still fit and remain in the right order. Also check for obvious AI-style clichés such as gratuitous emoji icons, decorative gradients that conflict with the brand, repeated identical cards, all-caps labels used only as decoration, filler copy, and mismatched icon styles. Mention only patterns visible in this page and offer a concrete alternative; do not invent issues.
 
-Only request a repair when a visible problem is clear from the screenshot or measurements. Do not redesign the page again or make aesthetic changes just because you prefer another style. If the result is acceptable, return ok:true and an empty changes array. If there is a clear regression, return ok:false with up to 12 small, targeted corrections using the same safe CSS rules and element ids. Never invent content or hide/reorder content.
+Only request a repair when a visible problem is clear from the screenshot or measurements. Do not redesign the page again or make aesthetic changes just because you prefer another style. If the result is acceptable, return ok:true and an empty changes array. If there is a clear regression, return ok:false with up to 6 small, targeted corrections using the same safe CSS rules and element ids. Never invent content or hide/reorder content.
 
 Reply with JSON only in this shape:
 {"ok":true,"summary":"The page remains readable and its main sections fit.","changes":[]}
@@ -166,8 +168,8 @@ async function reviewPage(page, screenshot, brief, skillId, includeMobile) {
   const timer = setTimeout(() => ctrl.abort(), 120000);
   try {
     const result = s.provider === "openai"
-      ? await callOpenAI(key, s.openaiModel, userText, screenshot, ctrl.signal, REVIEW_PROMPT)
-      : await callAnthropic(key, s.anthropicModel, userText, screenshot, ctrl.signal, REVIEW_PROMPT);
+      ? await callOpenAI(key, s.openaiModel, userText, screenshot, ctrl.signal, REVIEW_PROMPT, 1400)
+      : await callAnthropic(key, s.anthropicModel, userText, screenshot, ctrl.signal, REVIEW_PROMPT, 1400);
     return { plan: parseJSON(result.text), usage: result.usage };
   } catch (err) {
     if (err.name === "AbortError") throw new Error("The AI review took too long. You can still review the result yourself.");
@@ -177,11 +179,147 @@ async function reviewPage(page, screenshot, brief, skillId, includeMobile) {
   }
 }
 
-async function callAnthropic(key, model, userText, screenshot, signal, systemPrompt = SYSTEM_PROMPT) {
-  const content = [];
-  if (screenshot) {
-    content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: screenshot.split(",")[1] } });
+// ---------------------------------------------------------------- Studio
+// Studio rebuilds a page as new sections. One planning call sets the design system,
+// then one call per section writes HTML/CSS that places original content by data-ref.
+
+const STUDIO_LAYOUTS = "nav-bar, hero-split, hero-centered, hero-media, logo-strip, feature-grid, feature-alternating, bento-grid, stats-band, steps, testimonial-grid, quote-highlight, pricing-tiers, comparison-table, faq-list, cta-band, content-prose, card-list, media-gallery, form-panel, contact-split, footer-columns, footer-simple";
+const STUDIO_APP_LAYOUTS = "app-sidebar, app-topbar, page-header, toolbar, filter-bar, data-table, stat-cards, chart-panel, detail-panel, form-panel, settings-list, tabs, card-list, empty-state, pagination";
+
+const STUDIO_PLAN_PROMPT = `You are the design lead of a small team rebuilding an existing web page as a new, clearly better design, the way a senior product designer would in Figma. You receive screenshots (the first viewport, then a full-page overview), brand facts measured from the live page, and the page's sections in order, each summarised with its headings, sample text, actions, and images.
+
+Your job: define one coherent design system and art-direct every section. Teammates will build each section in HTML and CSS using only your tokens and your brief for that section, so be specific.
+
+Think first about the audience, the primary action, what the page is really selling or explaining, and what is weak in the current design: hierarchy, density, rhythm, alignment, scannability, visual focus. Then design something that would look at home on a well-made modern product site while still being recognisably this brand.
+
+First decide what kind of page this is. pageKind "app" means a dashboard or admin tool with a sidebar shell; shell gives the sidebar side and width and whether a top bar spans the full width or only the main area. Each section has an area: "sidebar", "topbar", "main", or "flow" (a normal full-width page section).
+
+If pageKind is "app", design an application, not a marketing page:
+- Keep the shell: sidebar, top bar, and main area stay where they are. Set tokens.shell.sidebarWidth between 200px and 280px.
+- Dense but calm: body 14px or 15px, small 12px or 13px, h1 22px to 28px, h2 18px to 20px, h3 15px or 16px, display equal to h1. space.section 24px to 32px, space.gap 12px to 16px. maxWidth may be "100%".
+- Neutral surfaces (bg slightly tinted, cards white or one step lighter or darker) with the accent reserved for primary actions, the active nav item, focus, and links.
+- Tables stay tables: clear header row, comfortable row height, subtle row separators, hover state, numeric columns right-aligned with tabular numbers, status columns as tinted badges, row actions as quiet buttons.
+- Choose section layouts from: ${STUDIO_APP_LAYOUTS}.
+
+Rules:
+- Keep the brand recognisable. brand.logoColor is sampled from the logo and is the strongest signal; use it (or a deeper shade of it that passes contrast) as the accent. Otherwise use brand.accentCandidates. A design skill changes style, never the brand hue: do not swap a red or green brand for a generic blue. Keep a light or dark overall theme consistent with the original unless asked.
+- Fonts: use only fonts the page already loads (brand.fonts) or system font stacks. Always end a stack with a generic family.
+- Text contrast must reach 4.5:1 against the surface it sits on, including onAccent on accent and onInverse on inverse.
+- Every input section id must appear once, in the same order. Do not invent sections or content. You may rename sections for clarity.
+- For normal pages, choose each section's layout from: ${STUDIO_LAYOUTS}; or "custom" with a precise description in the brief. Pick layouts that fit the actual content (count the items; do not plan a three-column grid for two items).
+- Vary section backgrounds for rhythm (bg, surface, surfaceAlt, accent, inverse), but use accent and inverse sparingly.
+- The section "brief" tells the builder exactly what to do: composition, emphasis, alignment, what to make prominent or secondary, image treatment, and how it should collapse on phones. 2 to 4 sentences.
+- globalCss holds only shared element defaults (for example heading weights, letter-spacing, link underline style, a shared .btn and .btn-secondary class). It is nested inside the artboard root; do not use :root, html, or body. Keep it under 1500 characters.
+- Sizes are CSS lengths (px or clamp()). Do not use vw, vh, or var() inside tokens.
+
+Reply with JSON only, no prose and no code fences, in this shape:
+{"summary":"One sentence describing the new direction.","direction":"Two or three sentences on hierarchy, rhythm, and what changed and why.","tokens":{"colors":{"bg":"#ffffff","surface":"#f6f7f9","surfaceAlt":"#eef1f5","text":"#14171c","muted":"#5b6472","accent":"#2f6bff","accentHover":"#2457d6","onAccent":"#ffffff","border":"#e2e6ec","inverse":"#14171c","onInverse":"#ffffff"},"fonts":{"heading":"...","body":"..."},"scale":{"display":"clamp(40px, 6cqw, 72px)","h1":"48px","h2":"36px","h3":"22px","body":"17px","small":"14px"},"radius":{"sm":"6px","md":"12px","lg":"20px"},"space":{"section":"96px","gap":"24px"},"maxWidth":"1160px","shadow":"0 10px 30px rgba(15,20,30,.08)","shell":{"sidebarWidth":"240px"}},"globalCss":".btn { ... }","sections":[{"id":"s0","name":"Navigation","layout":"nav-bar","background":"bg","brief":"..."}]}`;
+
+const STUDIO_SECTION_PROMPT = `You are a senior designer-engineer building one section of a redesigned web page in HTML and CSS. The design lead has set the design system and written a brief for your section. You receive a screenshot of the original section, its content items, the tokens, and the brief. Build a polished, production-quality section that clearly improves on the original.
+
+Content rules (these keep the page truthful):
+- Place original content with data-ref="REF" on the element that should hold it. Leave that element empty: Redline fills in the original text, image, icon, link URL, or form field.
+- For headings, buttons, links, and labels you may instead write tighter wording inside the data-ref element (under 240 characters, same meaning, no new claims). Paragraph text (type "text") always keeps its original wording.
+- Use every heading, button, link, and input ref at least once. Include the important text and images. You may leave out decorative or duplicate items; name them in notes.
+- Never invent product facts, features, numbers, prices, testimonials, people, logos, or links. Do not add new images; the only images are <img data-ref="..."> for image items. For decoration use CSS (borders, on-brand gradients, shapes) or small inline SVG icons (24x24 viewBox, stroke="currentColor", no text).
+- Items with "card": true are links that wrapped a whole card; put that data-ref on an <a> around or inside the matching card.
+- A "table" item is a whole data table. Write <table data-ref="REF" class="..."></table> with nothing inside it (wrap it in a div with overflow-x: auto). Redline fills <thead> and <tbody> with every real row. Never write rows or cells yourself. Style th, td, tbody tr:hover, and these classes Redline puts inside cells: .rl-cell-primary and .rl-cell-secondary (a two-line cell: name, then a muted ID or detail line), .rl-badge with [data-tone="success|warning|danger|info|neutral|accent"] (status pills), .rl-cell-action (row action link or button), .rl-cell-img (small avatar). columnKinds tells you each column's content: numeric columns align right with font-variant-numeric: tabular-nums; actions columns align right.
+
+Where the section sits (section.area):
+- "sidebar": it fills a fixed-width column at full height. Build vertical navigation: brand at the top, grouped links with quiet group labels, a clear active or hover state, and secondary items at the bottom. The root element should be height: 100%. On phones (max-width: 640px) turn it into a compact horizontal, scrollable row of links.
+- "topbar": a horizontal bar across the top of the app (search, page actions, account). Height about 56px to 64px.
+- "main": content in an app's main area. Use 24px to 32px padding and the full available width; do not centre it in a narrow column or add marketing-size spacing.
+- "flow": a normal full-width page section; constrain content with max-width: var(--max-width) and margin-inline: auto.
+When section.pageKind is "app", design dense, calm application UI: small, crisp type (body 14px to 15px), compact controls (36px to 40px tall), clear grouping with cards or panels, and the accent used only for primary actions and active states.
+
+Quality bar: spacing on a 4px/8px rhythm, aligned edges, one clear primary action per section, restrained color, subtle borders rather than heavy shadows, visible hover and focus states, line-height 1.5 for body text and tighter for headings.
+
+HTML rules:
+- One root element for the section, such as <section class="hero">. Use semantic elements and descriptive class names.
+- No <html>, <head>, <body>, <script>, <style>, <iframe>, inline event handlers, external URLs, or hrefs you invent.
+
+CSS rules:
+- Your CSS is nested inside this section's wrapper automatically, so write plain selectors such as .hero h1 { }. Do not use :root, html, body, or & pseudo-elements.
+- Use the design tokens through CSS variables only (listed in tokenVars), for example var(--color-accent), var(--text-h2), var(--radius-md), var(--space-section), var(--max-width).
+- Lay out with flex and grid, with horizontal padding of at least 16px. Width rules depend on section.area (see above).
+- Make it responsive: include @media (max-width: 960px) and @media (max-width: 640px) rules. The mobile artboard is 390px wide. Stack columns, reduce type, keep tap targets at least 44px tall.
+- Avoid vh, fixed or sticky positioning, @import, @font-face, url(), and animations longer than 300ms. Respect prefers-reduced-motion for any transition.
+- Text contrast at least 4.5:1 against its actual background.
+
+Reply with JSON only, no prose and no code fences: {"layout":"hero-split","html":"<section class=\\"hero\\">...</section>","css":".hero { ... }","notes":"One or two sentences: what you did and anything you left out."}`;
+
+function skillTextFor(settings, skillId) {
+  const skills = availableDesignSkills(settings);
+  const skill = skills.find((item) => item.id === skillId) || skills.find((item) => item.id === "balanced");
+  return skill
+    ? `Selected design skill: ${skill.name}\nApply this style guidance while following all rules above:\n${skill.instructions}`
+    : "Use a balanced product design direction.";
+}
+
+async function askProvider({ userText, images, systemPrompt, maxTokens, timeoutMs, timeoutMessage }) {
+  const s = await getSettings();
+  const key = activeKey(s);
+  if (!key) throw new Error("No API key set. Add one in Redline's options.");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const result = s.provider === "openai"
+      ? await callOpenAI(key, s.openaiModel, userText, images, ctrl.signal, systemPrompt, maxTokens)
+      : await callAnthropic(key, s.anthropicModel, userText, images, ctrl.signal, systemPrompt, maxTokens);
+    return { plan: parseJSON(result.text), usage: result.usage };
+  } catch (err) {
+    if (err.name === "AbortError") throw new Error(timeoutMessage);
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+async function studioPlan({ page, images, brief, skillId }) {
+  const s = await getSettings();
+  const userText =
+    (brief ? `Direction from the site owner: ${brief}\n\n` : "") +
+    `${skillTextFor(s, skillId)}\n\n` +
+    `Page: ${page.url}\nTitle: ${page.title}\nDesktop artboard width: ${page.width}px (a 390px mobile artboard is also rendered)\n\n` +
+    `Brand facts measured from the live page:\n${JSON.stringify(page.brand)}\n\n` +
+    `Sections in page order:\n${JSON.stringify(page.sections)}`;
+  return askProvider({
+    userText, images, systemPrompt: STUDIO_PLAN_PROMPT, maxTokens: 4000, timeoutMs: 150000,
+    timeoutMessage: "The AI took too long to plan the design. Try again, or pick a faster model.",
+  });
+}
+
+async function studioSection({ page, design, section, image, brief, skillId, revision, currentHtml, currentCss }) {
+  const s = await getSettings();
+  const userText =
+    (brief ? `Direction from the site owner: ${brief}\n\n` : "") +
+    `${skillTextFor(s, skillId)}\n\n` +
+    `Page: ${page.url}\nTitle: ${page.title}\nDesktop artboard width: ${page.width}px; mobile artboard width: 390px.\n\n` +
+    `Design direction: ${design.summary} ${design.direction}\n` +
+    `Tokens: ${JSON.stringify(design.tokens)}\n` +
+    `tokenVars: ${design.tokenVars.join(", ")}\n` +
+    (design.globalCss ? `Shared CSS already available inside the artboard (reuse these classes where they fit):\n${design.globalCss}\n` : "") +
+    `\nYour section (${section.position}; previous: ${section.previous || "none"}; next: ${section.next || "none"}):\n` +
+    `${JSON.stringify({ id: section.id, name: section.name, area: section.area, pageKind: section.pageKind, layout: section.layout, background: section.background, brief: section.brief, original: section.original })}\n\n` +
+    `Content items:\n${JSON.stringify(section.items)}\n\n` +
+    (image ? "The image shows the original section.\n" : "") +
+    (revision
+      ? `\nRevision request from the designer: ${revision}\nCurrent HTML:\n${currentHtml || ""}\nCurrent CSS:\n${currentCss || ""}\nReturn the complete revised section.`
+      : "");
+  return askProvider({
+    userText, images: image ? [image] : [], systemPrompt: STUDIO_SECTION_PROMPT, maxTokens: 8000, timeoutMs: 210000,
+    timeoutMessage: "The AI took too long to build this section. Select it and try again.",
+  });
+}
+
+// Images may be one data URL or a list of them.
+const imageList = (images) => (Array.isArray(images) ? images : [images]).filter((url) => typeof url === "string" && url.startsWith("data:image/"));
+
+async function callAnthropic(key, model, userText, screenshot, signal, systemPrompt = SYSTEM_PROMPT, maxTokens = 4000) {
+  const content = imageList(screenshot).map((url) => ({
+    type: "image",
+    source: { type: "base64", media_type: url.slice(5, url.indexOf(";")), data: url.split(",")[1] },
+  }));
   content.push({ type: "text", text: userText });
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -192,7 +330,7 @@ async function callAnthropic(key, model, userText, screenshot, signal, systemPro
       "anthropic-version": "2023-06-01",
       "anthropic-dangerous-direct-browser-access": "true",
     },
-    body: JSON.stringify({ model, max_tokens: 8000, system: systemPrompt, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({ model, max_tokens: maxTokens, system: systemPrompt, messages: [{ role: "user", content }] }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(providerError("Anthropic", res.status, data?.error?.message));
@@ -205,15 +343,16 @@ async function callAnthropic(key, model, userText, screenshot, signal, systemPro
   };
 }
 
-async function callOpenAI(key, model, userText, screenshot, signal, systemPrompt = SYSTEM_PROMPT) {
+async function callOpenAI(key, model, userText, screenshot, signal, systemPrompt = SYSTEM_PROMPT, maxTokens = 4000) {
   const content = [{ type: "text", text: userText }];
-  if (screenshot) content.push({ type: "image_url", image_url: { url: screenshot } });
+  for (const url of imageList(screenshot)) content.push({ type: "image_url", image_url: { url } });
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     signal,
     headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model,
+      max_tokens: maxTokens,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: systemPrompt },

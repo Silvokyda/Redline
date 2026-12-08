@@ -32,7 +32,7 @@
     "margin-right", "margin-bottom", "margin-left", "gap", "row-gap", "column-gap",
   ]);
   const MAX_SCAN = 8000;
-  const MAX_AI_ELEMENTS = 220;
+const MAX_AI_ELEMENTS = 120;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // ---------------------------------------------------------------- state
@@ -287,7 +287,7 @@
   // ---------------------------------------------------------------- AI plan
   function pageSummary({ fullPage = false } = {}) {
     const vh = innerHeight;
-    const interesting = state.entries.filter((e) => {
+    const candidates = state.entries.filter((e) => {
       if (!fullPage && e.rect.y > vh * 4) return false;
       const { el, cs, text, rect } = e;
       if (text.length > 1) return true;
@@ -296,7 +296,11 @@
       if (bg && bg.a > 0 && rect.w * rect.h > 20000) return true;
       if (parseFloat(cs.borderTopWidth) > 0 && rect.w * rect.h > 4000) return true;
       return false;
-    }).slice(0, MAX_AI_ELEMENTS);
+    });
+    const limit = fullPage ? Math.min(MAX_AI_ELEMENTS, 80) : MAX_AI_ELEMENTS;
+    const interesting = candidates.length > limit
+      ? Array.from({ length: limit }, (_, i) => candidates[Math.round(i * (candidates.length - 1) / (limit - 1))])
+      : candidates;
 
     return {
       url: location.href,
@@ -304,34 +308,40 @@
       viewport: { w: innerWidth, h: vh },
       elements: interesting.map((e) => {
         const { cs, rect } = e;
+        const parent = e.el.parentElement ? getComputedStyle(e.el.parentElement) : null;
         const o = {
           id: e.id,
           tag: e.el.tagName.toLowerCase(),
           x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.w), h: Math.round(rect.h),
-          color: toHex(cs.color),
-          bg: toHex(cs.backgroundColor),
-          fs: cs.fontSize, fw: cs.fontWeight,
-          ff: cs.fontFamily.split(",")[0].replace(/["']/g, "").slice(0, 30),
-          lh: cs.lineHeight,
-          pad: cs.padding,
-          display: cs.display,
-          flexDirection: cs.flexDirection,
-          flexWrap: cs.flexWrap,
-          alignItems: cs.alignItems,
-          justifyContent: cs.justifyContent,
-          gridColumns: cs.gridTemplateColumns.slice(0, 120),
-          gap: cs.gap,
-          maxWidth: cs.maxWidth,
-          parentId: state.byElement.get(e.el.parentElement)?.id ?? null,
-          containsEmoji: /\p{Extended_Pictographic}/u.test(e.text),
-          usesGradient: /gradient\(/i.test(cs.backgroundImage),
         };
-        if (e.text) o.text = e.text.slice(0, 180);
+        const parentId = state.byElement.get(e.el.parentElement)?.id;
+        if (Number.isInteger(parentId)) o.parentId = parentId;
+        if (e.text) o.text = e.text.slice(0, 120);
         if (e.leaf && e.text) o.leaf = true;
         if (e.el.children.length) {
-          const childIds = [...e.el.children].slice(0, 12).map((child) => state.byElement.get(child)?.id).filter(Number.isInteger);
+          const childIds = [...e.el.children].slice(0, 6).map((child) => state.byElement.get(child)?.id).filter(Number.isInteger);
           if (childIds.length) o.childIds = childIds;
         }
+        if (!parent || cs.color !== parent.color) o.color = toHex(cs.color);
+        const bg = parseColor(cs.backgroundColor);
+        if (bg && bg.a > 0) o.bg = toHex(cs.backgroundColor);
+        if (!parent || cs.fontSize !== parent.fontSize) o.fs = cs.fontSize;
+        if (!parent || cs.fontWeight !== parent.fontWeight) o.fw = cs.fontWeight;
+        if (!parent || cs.fontFamily !== parent.fontFamily) o.ff = cs.fontFamily.split(",")[0].replace(/["']/g, "").slice(0, 24);
+        if (!parent || cs.lineHeight !== parent.lineHeight) o.lh = cs.lineHeight;
+        if (cs.padding !== "0px") o.pad = cs.padding;
+        const flex = cs.display === "flex" || cs.display === "inline-flex";
+        const grid = cs.display === "grid" || cs.display === "inline-grid";
+        if (flex || grid) o.display = grid ? "grid" : "flex";
+        if (flex && cs.flexDirection !== "row") o.flexDirection = cs.flexDirection;
+        if (flex && cs.flexWrap !== "nowrap") o.flexWrap = cs.flexWrap;
+        if ((flex || grid) && cs.alignItems !== "normal" && cs.alignItems !== "stretch") o.alignItems = cs.alignItems;
+        if ((flex || grid) && !["normal", "flex-start", "start"].includes(cs.justifyContent)) o.justifyContent = cs.justifyContent;
+        if (grid) o.gridColumns = cs.gridTemplateColumns.slice(0, 80);
+        if (cs.gap !== "normal" && cs.gap !== "0px") o.gap = cs.gap;
+        if (cs.maxWidth !== "none") o.maxWidth = cs.maxWidth;
+        if (/\p{Extended_Pictographic}/u.test(e.text)) o.containsEmoji = true;
+        if (/gradient\(/i.test(cs.backgroundImage)) o.usesGradient = true;
         if (parseFloat(cs.borderRadius)) o.radius = cs.borderRadius;
         if (parseFloat(cs.borderTopWidth)) o.border = `${cs.borderTopWidth} ${toHex(cs.borderTopColor)}`;
         if (cs.boxShadow !== "none") o.shadow = true;
@@ -746,8 +756,14 @@
   const layer = document.createElement("div");
   layer.className = "layer";
   root.appendChild(layer);
+  let pinLayoutRaf = 0;
   function syncOverlayScroll() {
     layer.style.transform = `translate(${-scrollX}px, ${-scrollY}px)`;
+    if (pinLayoutRaf) return;
+    pinLayoutRaf = requestAnimationFrame(() => {
+      pinLayoutRaf = 0;
+      layoutPins();
+    });
   }
   syncOverlayScroll();
   const panel = document.createElement("div");
@@ -839,7 +855,7 @@
     const rightEdge = scrollX + innerWidth - 18;
     const preferred = r.x + r.w + 12;
     pin.style.left = `${preferred + 10 <= rightEdge ? preferred : Math.max(scrollX + 18, r.x - 12)}px`;
-    pin.style.top = `${Math.max(scrollY + 18, r.y - 12)}px`;
+    pin.style.top = `${r.y - 12}px`;
   }
   const layoutPins = () => state.pins.forEach(layoutPin);
 
@@ -970,12 +986,25 @@
 
   // ---------------------------------------------------------------- AI flow
   async function screenshot() {
+    const previousVisibility = host.style.visibility;
     host.style.visibility = "hidden";
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     try {
       const res = await chrome.runtime.sendMessage({ type: "screenshot" });
-      return res?.ok ? res.dataUrl : null;
-    } catch { return null; } finally { host.style.visibility = ""; }
+      if (!res?.ok || !res.dataUrl) return null;
+      // Keep enough detail to judge hierarchy while reducing image tokens and upload size.
+      const image = await createImageBitmap(await (await fetch(res.dataUrl)).blob());
+      const scale = Math.min(1, 1280 / image.width, 960 / image.height);
+      if (scale === 1) { image.close(); return res.dataUrl; }
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) { image.close(); return res.dataUrl; }
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      image.close();
+      return canvas.toDataURL("image/jpeg", 0.68);
+    } catch { return null; } finally { host.style.visibility = previousVisibility; }
   }
 
   function requestAI(message) {
@@ -1064,8 +1093,8 @@
     }
 
     // Have the same provider inspect the updated page. It can suggest small repairs;
-    // allow at most two animated repair passes to prevent an endless redesign loop.
-    for (let reviewRound = 0; reviewRound < 3 && host.isConnected; reviewRound++) {
+    // allow one review and one confirmation after a single small repair pass.
+    for (let reviewRound = 0; reviewRound < 2 && host.isConnected; reviewRound++) {
       const reviewToken = state.runToken;
       state.phase = "thinking";
       render({ status: `Rescanning and asking ${state.provider === "openai" ? "OpenAI" : "Claude"} to review the updated page…` });
@@ -1084,12 +1113,12 @@
           state.reviewNeedsAttention = reviewPlan.ok === false;
           break;
         }
-        if (reviewRound >= 2) {
+        if (reviewRound >= 1) {
           state.reviewNeedsAttention = true;
           state.reviewSummary += " Further changes were not applied; inspect the result before exporting.";
           break;
         }
-        const repairs = validatePlan(reviewPlan);
+        const repairs = validatePlan({ ...reviewPlan, changes: reviewPlan.changes.slice(0, 6) });
         if (!repairs.length) {
           state.reviewNeedsAttention = true;
           state.reviewSummary += " No safe repair could be applied automatically.";
@@ -1128,8 +1157,9 @@
         <input type="text" id="brief" placeholder="Direction for the AI (optional), e.g. calmer and more premium" aria-label="Direction for the AI redesign">
         <div class="btns">
           ${n ? `<button class="b primary" data-act="quick">Fix ${n} issue${n > 1 ? "s" : ""}</button>` : ""}
-          ${state.hasKey ? `<button class="b ${n ? "" : "primary"}" data-act="ai">Redesign with AI</button>` : `<button class="b" data-act="options">Connect AI for redesigns</button>`}
-        </div>`;
+          ${state.hasKey ? `<button class="b primary" data-act="studio">Redesign in Studio</button><button class="b" data-act="ai">Polish styles</button>` : `<button class="b" data-act="options">Connect AI for redesigns</button>`}
+        </div>
+        ${studioReturnButton()}`;
     } else if (p === "thinking") {
       body = `<p>${esc(extra.status || "Working…")}</p><div class="btns"><button class="b" data-act="cancel">Cancel</button></div>`;
     } else if (p === "working") {
@@ -1162,12 +1192,42 @@
         <div class="btns compact export-actions"><button class="b primary" data-act="export">Export CSS</button><button class="b" data-act="png">Full-page PNG</button><button class="b" data-act="prompt" aria-label="Copy implementation brief">Copy brief</button></div>
         ${state.applied.length && window.__redlineRebuild?.restart ? `<div class="btns compact"><button class="b primary" data-act="rebuild">Replay updated page</button></div>` : ""}
         ${state.hasKey ? `<details class="redesign-options"><summary>Redesign options</summary>${designSkillControl()}${mobileLayoutControl()}<input type="text" id="brief" placeholder="Direction for the AI (optional)" aria-label="Direction for the AI redesign"></details>
-        <div class="btns compact"><button class="b" data-act="ai">${state.aiSummary ? "Redesign again" : "Redesign with AI"}</button><button class="b" data-act="reset">Undo all</button></div>`
+        <div class="btns compact"><button class="b primary" data-act="studio">Redesign in Studio</button><button class="b" data-act="ai">${state.aiSummary ? "Polish again" : "Polish styles"}</button><button class="b" data-act="reset">Undo all</button></div>${studioReturnButton()}`
         : `<div class="btns"><button class="b" data-act="options">Connect AI for redesigns</button><button class="b" data-act="reset">Undo all</button></div>`}
         ${extra.flash ? `<p class="muted">${esc(extra.flash)}</p>` : ""}`;
     }
     if (state.error) body += `<p class="err">${esc(state.error)}</p>`;
     panel.innerHTML = `<h2 class="panel-drag-handle" title="Drag to move Redline"><span>Redline</span><button class="x" data-act="exit" aria-label="Exit Redline and restore the page">×</button></h2>${body}`;
+  }
+
+  function studioReturnButton() {
+    return globalThis.RedlineStudio?.hasResult() ? `<div class="btns compact"><button class="b" data-act="studio-open">Return to Studio</button></div>` : "";
+  }
+
+  // Studio rebuilds the page as new sections on a canvas. launch() resolves once the canvas
+  // is open; planning and building continue inside the Studio.
+  async function openStudio(brief, skillId) {
+    if (!globalThis.RedlineStudio) {
+      state.error = "Redline Studio didn't load. Reload the extension and try again.";
+      return render();
+    }
+    const previousPhase = state.phase;
+    const token = ++state.runToken;
+    state.phase = "thinking";
+    render({ status: "Capturing the full page for Studio. The page will scroll for a few seconds." });
+    try {
+      await globalThis.RedlineStudio.launch({
+        requestAI, brief, skillId,
+        providerName: state.provider === "openai" ? "OpenAI" : "Claude",
+        hideHost: () => { host.style.visibility = "hidden"; },
+        showHost: () => { host.style.visibility = ""; },
+        onClose: () => render(),
+      });
+    } catch (err) {
+      state.error = String(err?.message || err);
+    }
+    if (state.runToken === token) state.phase = previousPhase;
+    if (host.isConnected) render();
   }
 
   function designSkillControl() {
@@ -1362,6 +1422,12 @@
       chrome.storage.local.set({ activeDesignSkill: skillId }).catch(() => {});
       return aiRedesign(brief, skillId, includeMobile);
     }
+    if (act === "studio") {
+      state.activeDesignSkill = skillId;
+      chrome.storage.local.set({ activeDesignSkill: skillId }).catch(() => {});
+      return openStudio(brief, skillId);
+    }
+    if (act === "studio-open") return globalThis.RedlineStudio?.show();
     if (act === "options") return chrome.runtime.sendMessage({ type: "openOptions" });
     if (act === "skip") { state.skip = true; return; }
     if (act === "follow") {
@@ -1696,6 +1762,7 @@ ${items.length ? items.join("\n\n") : "No element-level changes were captured."}
     state.runToken++;
     stopOrbit();
     closeMobilePreview();
+    globalThis.RedlineStudio?.destroy();
     if (!keepChanges) restoreAll();
     host.remove();
     removeEventListener("keydown", onKey, true);
@@ -1705,7 +1772,7 @@ ${items.length ? items.join("\n\n") : "No element-level changes were captured."}
   }
 
   const onKey = (e) => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || globalThis.RedlineStudio?.isOpen()) return;
     e.stopPropagation();
     if (root.querySelector(".device-backdrop")) closeMobilePreview();
     else exit();
