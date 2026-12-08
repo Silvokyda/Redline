@@ -11,7 +11,7 @@
   if (globalThis.RedlineStudio) return;
 
   const MAX_SECTIONS = 14;
-  const MAX_ITEMS = 48;
+  const MAX_ITEMS = 64;
   const MAX_DOC_Y = 16000;
   const CONCURRENCY = 3;
   const MOBILE_WIDTH = 390;
@@ -125,13 +125,19 @@
   }
 
   // Apps and dashboards are laid out in two dimensions: a sidebar, an optional top bar, and a main area.
+  // The sidebar is found as a whole column: its pieces (brand, nav, footer) are usually
+  // padded inside it, so the outermost narrow ancestor is what touches the window edge.
   function findSidebar(groups) {
     const vw = innerWidth;
     const viewHeight = Math.min(innerHeight, document.documentElement.scrollHeight);
+    const narrow = (el) => { const r = el.getBoundingClientRect(); return r.width >= 48 && r.width <= vw * 0.34; };
     for (const g of groups) {
-      const r = g.rect;
+      let col = g.els[0];
+      if (!narrow(col)) continue;
+      while (col.parentElement && col.parentElement !== document.body && narrow(col.parentElement)) col = col.parentElement;
+      const r = docRect(col);
       const edge = r.x <= 8 ? "left" : r.x + r.w >= vw - 8 ? "right" : null;
-      if (edge && r.h >= viewHeight * 0.7 && r.w >= 48 && r.w <= vw * 0.34 && r.y < 120) return { group: g, side: edge };
+      if (edge && r.h >= viewHeight * 0.7 && r.y < 120) return { col, rect: r, side: edge };
     }
     return null;
   }
@@ -147,12 +153,13 @@
     let shell = { kind: "page" };
     const sidebar = findSidebar(groups);
     if (sidebar) {
-      const sb = sidebar.group.rect;
-      // Anything else in the sidebar's column (a brand header above the nav, a footer below it) belongs to the sidebar.
-      const inSidebarColumn = (g) => Math.abs(g.rect.x - sb.x) < 8 && g.rect.w <= sb.w + 8;
-      groups.forEach((g) => { if (g === sidebar.group || inSidebarColumn(g)) g.area = "sidebar"; });
-      groups = groups.flatMap((g) => g.area === "sidebar" ? [g]
-        : splitColumn(g.els[0], 0).map((el) => ({ els: [el], rect: docRect(el), area: "main" })));
+      const sb = sidebar.rect;
+      // Everything in the sidebar's column (brand header, nav, footer) becomes one sidebar section.
+      const inColumn = (g) => sidebar.col.contains(g.els[0]) ||
+        (g.rect.x >= sb.x - 8 && g.rect.x + g.rect.w <= sb.x + sb.w + 8);
+      const rest = groups.filter((g) => !inColumn(g));
+      groups = [{ els: [sidebar.col], rect: sb, area: "sidebar" },
+        ...rest.flatMap((g) => splitColumn(g.els[0], 0).map((el) => ({ els: [el], rect: docRect(el), area: "main" })))];
       const topbar = groups
         .filter((g) => g.area === "main" && g.rect.y < 80 && g.rect.h <= 140 && g.rect.w >= innerWidth * 0.4)
         .sort((a, b) => a.rect.y - b.rect.y)[0];
@@ -203,6 +210,26 @@
   const INLINE_TAGS = new Set(["A", "STRONG", "B", "EM", "I", "U", "S", "CODE", "SMALL", "SPAN", "MARK", "SUB", "SUP", "BR", "ABBR", "TIME", "KBD", "Q", "CITE"]);
   const inlineOnly = (el) => [...el.querySelectorAll("*")].every((d) => INLINE_TAGS.has(d.tagName));
   const directText = (el) => clean([...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(" "));
+  // A label's own words, without the option text of the field inside it.
+  function fieldlessText(el) {
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll("select, input, textarea, option, svg, script, style").forEach((n) => n.remove());
+    return clean(copy.textContent);
+  }
+  // The current page's nav item: aria-current, an active class, or a link to this page.
+  function isActive(el) {
+    const current = el.getAttribute("aria-current");
+    if (current && current !== "false") return true;
+    if (el.matches("[aria-selected=true], [data-active=true], [data-state=active]")) return true;
+    if (/(^|[\s_-])(active|current|selected)($|[\s_-])/i.test(el.getAttribute("class") || "")) return true;
+    if (el.tagName === "A" && el.closest("nav, aside, [role=navigation]")) {
+      try {
+        const url = new URL(el.getAttribute("href"), location.href);
+        return url.origin === location.origin && url.pathname === location.pathname && url.pathname !== "/";
+      } catch { return false; }
+    }
+    return false;
+  }
 
   // ---------------------------------------------------------------- tables
   const TABLE_SEL = "table, [role=table], [role=grid], [role=treegrid]";
@@ -357,7 +384,7 @@
         const type = tag === "input" ? (el.type || "text").toLowerCase() : tag;
         if (type === "hidden") return;
         if (type === "submit" || type === "button") { add("button", el, { text: clean(el.value) || "Submit" }); return; }
-        const label = clean(el.labels?.[0]?.innerText || el.getAttribute("aria-label") || el.placeholder).slice(0, 120);
+        const label = clean((el.labels?.[0] && fieldlessText(el.labels[0])) || el.getAttribute("aria-label") || el.placeholder).slice(0, 120);
         add("input", el, {
           inputType: type, label, placeholder: clean(el.placeholder).slice(0, 120),
           options: tag === "select" ? [...el.options].slice(0, 16).map((o) => clean(o.text).slice(0, 60)) : undefined,
@@ -381,11 +408,18 @@
         }
         const bg = rgba(cs.backgroundColor);
         const filled = (bg && bg.a > 0.5) || (parseFloat(cs.borderTopWidth) > 0 && parseFloat(cs.borderRadius) > 0);
-        add(isButton || filled ? "button" : "link", el, { text: text.slice(0, 120), href, filled: filled || undefined });
+        // Keep the icon that sits beside the text (nav links, toolbar buttons).
+        const svg = [...el.querySelectorAll("svg")].find((s) => { const b = s.getBoundingClientRect(); return b.width >= 10 && b.width <= 40 && visible(s); });
+        const iconSvg = svg && svg.outerHTML.length < 8000 ? svg.outerHTML : "";
+        add(isButton || filled ? "button" : "link", el, {
+          text: text.slice(0, 120), href, filled: filled || undefined,
+          icon: iconSvg ? true : undefined, iconSvg, iconSize: svg ? Math.round(svg.getBoundingClientRect().width) : undefined,
+          active: isActive(el) || undefined,
+        });
         return;
       }
       if (tag === "label") {
-        const text = clean(directText(el) || el.innerText);
+        const text = fieldlessText(el);
         if (text) add("label", el, { text: text.slice(0, 160) });
         for (const field of el.querySelectorAll("input, select, textarea")) walk(field);
         return;
@@ -409,7 +443,7 @@
     return items;
   }
 
-  const AI_ITEM_KEYS = ["ref", "type", "level", "text", "fs", "bold", "list", "alt", "w", "h", "label", "inputType", "placeholder", "options", "filled", "card",
+  const AI_ITEM_KEYS = ["ref", "type", "level", "text", "fs", "bold", "list", "alt", "w", "h", "label", "inputType", "placeholder", "options", "filled", "card", "icon", "active",
     "columns", "columnKinds", "rowCount", "sample"];
   function aiItem(item) {
     const out = {};
@@ -646,6 +680,8 @@
       .replace(/expression\s*\(|javascript:|-moz-binding|behavior\s*:/gi, "")
       .replace(/position\s*:\s*(fixed|sticky)/gi, "position: relative")
       .replace(/(\d)vw\b/gi, "$1cqw")
+      // vh would follow the Studio window, not the frame: use the frame's app height instead.
+      .replace(/(\d+(?:\.\d+)?)[dsl]?vh\b/gi, "calc(var(--app-height, 900px) * $1 / 100)")
       .replace(/@media([^{]*)\{/gi, (match, cond) => /width/i.test(cond)
         ? `@container rl ${cond.replace(/\b(only\s+)?screen\s+and\s+/gi, "").replace(/\s+and\s+(only\s+)?screen\b/gi, "").trim()} {`
         : match);
@@ -734,6 +770,7 @@
 .rl-artboard :where(p, li, dd) { text-wrap: pretty; }
 .rl-artboard :where(img, video) { display: block; max-width: 100%; height: auto; }
 .rl-artboard :where(svg) { flex-shrink: 0; }
+.rl-artboard :where(.rl-icon) { display: inline-block; vertical-align: -0.2em; margin-inline-end: 0.55em; }
 .rl-artboard :where(a) { color: inherit; }
 .rl-artboard :where(button, input, select, textarea) { font: inherit; color: inherit; }
 .rl-artboard :where(button) { cursor: pointer; }
@@ -1367,6 +1404,18 @@
         if (!written || written.length > 240) node.textContent = item.text;
         else if (written !== item.text) copyEdits.push({ from: item.text, to: written });
         if (item.href && tag === "a") node.setAttribute("href", item.href);
+        if (item.active) node.setAttribute("aria-current", "page");
+        // The original icon goes in front of the text, unless the AI already drew one.
+        const svg = item.iconSvg && !node.querySelector("svg") ? sanitizeTree(parseBody(item.iconSvg)).querySelector("svg") : null;
+        if (svg) {
+          const icon = doc.importNode(svg, true);
+          const size = String(clamp(item.iconSize || 18, 12, 28));
+          icon.setAttribute("width", size);
+          icon.setAttribute("height", size);
+          icon.setAttribute("class", "rl-icon");
+          icon.setAttribute("aria-hidden", "true");
+          node.prepend(icon);
+        }
       }
     }
   }

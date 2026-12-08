@@ -196,6 +196,8 @@ First decide what kind of page this is. pageKind "app" means a dashboard or admi
 
 If pageKind is "app", design an application, not a marketing page:
 - Keep the shell: sidebar, top bar, and main area stay where they are. Set tokens.shell.sidebarWidth between 200px and 280px.
+- Study the screenshot first. Many admin tools are already well designed; the redesign must look at least as finished as the original. Keep what already works (a dark sidebar, a strong page-header band, icons beside every nav link, badge colours) and improve what is weak. Say in each brief which original treatments to keep.
+- Keep the sidebar's theme: if the original sidebar is dark, the redesigned one is dark too (use inverse and onInverse).
 - Dense but calm: body 14px or 15px, small 12px or 13px, h1 22px to 28px, h2 18px to 20px, h3 15px or 16px, display equal to h1. space.section 24px to 32px, space.gap 12px to 16px. maxWidth may be "100%".
 - Neutral surfaces (bg slightly tinted, cards white or one step lighter or darker) with the accent reserved for primary actions, the active nav item, focus, and links.
 - Tables stay tables: clear header row, comfortable row height, subtle row separators, hover state, numeric columns right-aligned with tabular numbers, status columns as tinted badges, row actions as quiet buttons.
@@ -226,11 +228,15 @@ Content rules (these keep the page truthful):
 - A "table" item is a whole data table. Write <table data-ref="REF" class="..."></table> with nothing inside it (wrap it in a div with overflow-x: auto). Redline fills <thead> and <tbody> with every real row. Never write rows or cells yourself. Style th, td, tbody tr:hover, and these classes Redline puts inside cells: .rl-cell-primary and .rl-cell-secondary (a two-line cell: name, then a muted ID or detail line), .rl-badge with [data-tone="success|warning|danger|info|neutral|accent"] (status pills), .rl-cell-action (row action link or button), .rl-cell-img (small avatar). columnKinds tells you each column's content: numeric columns align right with font-variant-numeric: tabular-nums; actions columns align right.
 
 Where the section sits (section.area):
-- "sidebar": it fills a fixed-width column at full height. Build vertical navigation: brand at the top, grouped links with quiet group labels, a clear active or hover state, and secondary items at the bottom. The root element should be height: 100%. On phones (max-width: 640px) turn it into a compact horizontal, scrollable row of links.
+- "sidebar": it fills the shell's sidebar column at full height. Build vertical navigation: brand at the top, grouped links with quiet group labels, a clear active state, a hover state, and secondary items (sign out) at the bottom. The root element is width: 100% and min-height: 100%; never set its own width or height, the shell sizes the column. Make the link list scroll (overflow-y: auto) if it is long. Keep every link's text visible at every width: never use font-size: 0, never collapse to an icon-only rail. On phones (max-width: 640px) turn it into a compact horizontal, scrollable row of links with text.
+- Link and button items with "icon": true had an icon beside their text. Redline puts that icon inside the data-ref element, before the text, as <svg class="rl-icon">. Do not draw your own icon for them. Style .rl-icon (size 16px to 20px, colour, opacity) and lay the element out with display: flex, align-items: center, gap; set .rl-icon { margin: 0 } when you use gap.
+- Items with "active": true are the current page. Redline sets aria-current="page" on them; style [aria-current="page"] as the clear active state (tinted background, accent text or a bar).
 - "topbar": a horizontal bar across the top of the app (search, page actions, account). Height about 56px to 64px.
 - "main": content in an app's main area. Use 24px to 32px padding and the full available width; do not centre it in a narrow column or add marketing-size spacing.
 - "flow": a normal full-width page section; constrain content with max-width: var(--max-width) and margin-inline: auto.
 When section.pageKind is "app", design dense, calm application UI: small, crisp type (body 14px to 15px), compact controls (36px to 40px tall), clear grouping with cards or panels, and the accent used only for primary actions and active states.
+
+Look hard at the screenshot of the original. Your section must look at least as finished as it: keep its strong treatments (a dark header band, icons, badge colours, card framing) unless the brief says otherwise, and improve spacing, hierarchy and detail on top. A plainer result than the original is a failure.
 
 Quality bar: spacing on a 4px/8px rhythm, aligned edges, one clear primary action per section, restrained color, subtle borders rather than heavy shadows, visible hover and focus states, line-height 1.5 for body text and tighter for headings.
 
