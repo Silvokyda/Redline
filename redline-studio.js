@@ -52,6 +52,16 @@
   };
   const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const blend = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
+  const mixTo = (c, to, t) => ({ r: Math.round(c.r + (to - c.r) * t), g: Math.round(c.g + (to - c.g) * t), b: Math.round(c.b + (to - c.b) * t), a: 1 });
+  // Moves a color toward black or white in small steps until it reads against bg; keeps its hue.
+  function shiftToContrast(color, against, need, { toward, maxStep = 1 } = {}) {
+    const end = toward ?? (lum(against) > 0.18 ? 0 : 255);
+    for (let t = 0; t <= maxStep + 1e-9; t += 0.04) {
+      const c = mixTo(color, end, Math.min(t, 1));
+      if (contrast(c, against) >= need) return c;
+    }
+    return null;
+  }
 
   // ---------------------------------------------------------------- page reading
   function docRect(el) {
@@ -275,7 +285,12 @@
         const text = clean(n.innerText) || clean(n.getAttribute("aria-label") || n.title);
         if (!text) return;
         const href = n.tagName === "A" ? absUrl(n.getAttribute("href")) : "";
-        line += href ? ` <a class="rl-cell-action" href="${esc(href)}">${esc(text)}</a> ` : ` <button class="rl-cell-action" type="button">${esc(text)}</button> `;
+        // Small action icons (an eye for View) come along, sanitized.
+        const svg = [...n.querySelectorAll("svg")].find((s) => s.getBoundingClientRect().width <= 24 && s.outerHTML.length < 4000);
+        const safeSvg = svg && sanitizeTree(parseBody(svg.outerHTML)).querySelector("svg");
+        if (safeSvg) { safeSvg.setAttribute("class", "rl-icon"); safeSvg.setAttribute("aria-hidden", "true"); }
+        const icon = safeSvg ? safeSvg.outerHTML : "";
+        line += href ? ` <a class="rl-cell-action" href="${esc(href)}">${icon}${esc(text)}</a> ` : ` <button class="rl-cell-action" type="button">${icon}${esc(text)}</button> `;
         return;
       }
       const tone = badgeTone(n);
@@ -415,6 +430,7 @@
           text: text.slice(0, 120), href, filled: filled || undefined,
           icon: iconSvg ? true : undefined, iconSvg, iconSize: svg ? Math.round(svg.getBoundingClientRect().width) : undefined,
           active: isActive(el) || undefined,
+          disabled: el.disabled || el.getAttribute("aria-disabled") === "true" || undefined,
         });
         return;
       }
@@ -443,7 +459,7 @@
     return items;
   }
 
-  const AI_ITEM_KEYS = ["ref", "type", "level", "text", "fs", "bold", "list", "alt", "w", "h", "label", "inputType", "placeholder", "options", "filled", "card", "icon", "active",
+  const AI_ITEM_KEYS = ["ref", "type", "level", "text", "fs", "bold", "list", "alt", "w", "h", "label", "inputType", "placeholder", "options", "filled", "card", "icon", "active", "disabled",
     "columns", "columnKinds", "rowCount", "sample"];
   function aiItem(item) {
     const out = {};
@@ -734,6 +750,15 @@
       const a = rgba(t.colors.accent);
       t.colors.accentHover = hex({ r: Math.round(a.r * 0.85), g: Math.round(a.g * 0.85), b: Math.round(a.b * 0.85) });
     }
+    // Text on the accent must read: deepen the accent (same hue) rather than switch to dark text.
+    const onAccent = rgba(t.colors.onAccent), accent = rgba(t.colors.accent);
+    if (onAccent && accent && contrast(onAccent, accent) < 4.5) {
+      const fixed = lum(onAccent) > 0.5 ? shiftToContrast(accent, onAccent, 4.5, { toward: 0 }) : shiftToContrast(onAccent, accent, 4.5);
+      if (fixed && lum(onAccent) > 0.5) {
+        t.colors.accent = hex(fixed);
+        t.colors.accentHover = hex(mixTo(fixed, 0, 0.12));
+      } else if (fixed) t.colors.onAccent = hex(fixed);
+    }
     for (const key of Object.keys(t.fonts)) if (safeFont(raw.fonts?.[key])) t.fonts[key] = raw.fonts[key];
     for (const group of ["scale", "radius", "space"]) {
       for (const key of Object.keys(t[group])) if (safeSize(raw[group]?.[key])) t[group][key] = raw[group][key];
@@ -791,6 +816,22 @@
 .rl-artboard :where(table) { border-collapse: collapse; width: 100%; }
 .rl-artboard :where(.rl-cell-primary, .rl-cell-secondary) { display: block; }
 .rl-artboard :where(.rl-cell-img) { display: inline-block; width: 28px; height: 28px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
+.rl-artboard :where(.rl-cell-primary) { font-weight: 600; }
+.rl-artboard :where(.rl-cell-secondary) { color: var(--color-muted); font-size: var(--text-small); }
+.rl-artboard :where(.rl-badge) { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: var(--text-small);
+  font-weight: 600; line-height: 1.5; white-space: nowrap; background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text); }
+.rl-artboard :where(.rl-badge + .rl-badge) { margin-inline-start: 4px; }
+.rl-artboard :where(.rl-badge[data-tone="success"]) { background: #dcf5e7; color: #116937; }
+.rl-artboard :where(.rl-badge[data-tone="warning"]) { background: #fdf0d5; color: #8a4b00; }
+.rl-artboard :where(.rl-badge[data-tone="danger"]) { background: #fde4e4; color: #a61b1b; }
+.rl-artboard :where(.rl-badge[data-tone="info"]) { background: #e1ecfe; color: #1d4fb8; }
+.rl-artboard :where(.rl-badge[data-tone="accent"]) { background: color-mix(in srgb, var(--color-accent) 14%, transparent); color: var(--color-text); }
+.rl-artboard :where(.rl-cell-action) { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text);
+  font-size: var(--text-small); font-weight: 600; text-decoration: none; white-space: nowrap; }
+.rl-artboard :where(.rl-cell-action:hover) { border-color: var(--color-accent); color: var(--color-accent); }
+.rl-artboard :where(.rl-cell-action .rl-icon) { width: 16px; height: 16px; margin: 0; }
+.rl-artboard :where(button:disabled, [aria-disabled="true"]) { opacity: 0.45; cursor: not-allowed; }
 @container rl (max-width: 760px) {
   .rl-shell-app { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: auto !important;
     grid-template-areas: "topbar" "sidebar" "main" !important; min-height: 0; }
@@ -1340,8 +1381,35 @@
   }
 
   // ---------------------------------------------------------------- assembling AI output
+  // Each item appears once. When the AI used a ref twice, keep the element that fits it best.
+  function dedupeRefs(container) {
+    const byRef = new Map();
+    for (const node of container.querySelectorAll("[data-ref]")) {
+      const ref = node.getAttribute("data-ref");
+      byRef.set(ref, [...(byRef.get(ref) || []), node]);
+    }
+    for (const [ref, nodes] of byRef) {
+      if (nodes.length < 2) continue;
+      const type = S.refs.get(ref)?.type;
+      const fits = { input: "input, select, textarea", image: "img", table: "table", icon: "svg", link: "a", button: "button, a" }[type];
+      const keep = (fits && nodes.find((n) => n.matches(fits))) || nodes[0];
+      for (const n of nodes) if (n !== keep && !n.contains(keep) && container.contains(n)) n.remove();
+    }
+  }
+
+  // Headings the AI typed itself that repeat real content from the page (a second "Vendors" title).
+  function dropCopiedHeadings(container, sid) {
+    const texts = new Set([...S.refs.values()].filter((i) => i.section !== sid).map((i) => clean(i.text || "").toLowerCase()).filter((t) => t.length > 1));
+    for (const h of container.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+      if (h.hasAttribute("data-ref") || h.querySelector("[data-ref]") || h.closest("[data-ref]")) continue;
+      if (texts.has(clean(h.textContent).toLowerCase())) h.remove();
+    }
+  }
+
   function hydrate(container, sid, used, copyEdits) {
     const doc = container.ownerDocument;
+    dedupeRefs(container);
+    dropCopiedHeadings(container, sid);
     for (const node of [...container.querySelectorAll("[data-ref]")]) {
       if (!container.contains(node)) continue;
       const ref = node.getAttribute("data-ref");
@@ -1405,6 +1473,7 @@
         else if (written !== item.text) copyEdits.push({ from: item.text, to: written });
         if (item.href && tag === "a") node.setAttribute("href", item.href);
         if (item.active) node.setAttribute("aria-current", "page");
+        if (item.disabled) { if (tag === "button") node.setAttribute("disabled", ""); else node.setAttribute("aria-disabled", "true"); }
         // The original icon goes in front of the text, unless the AI already drew one.
         const svg = item.iconSvg && !node.querySelector("svg") ? sanitizeTree(parseBody(item.iconSvg)).querySelector("svg") : null;
         if (svg) {
@@ -1451,22 +1520,31 @@
       const cs = getComputedStyle(textEl);
       const fg = rgba(cs.color);
       if (!fg) continue;
-      let bg = null;
+      let bg = null, bgEl = null;
       for (let n = textEl; n && n !== node.parentNode; n = n.parentElement) {
         const ncs = getComputedStyle(n);
         if (ncs.backgroundImage && ncs.backgroundImage !== "none") { bg = "skip"; break; }
         const c = rgba(ncs.backgroundColor);
-        if (c && c.a > 0.5) { bg = c.a < 1 ? blend(c, artboardBg) : c; break; }
+        if (c && c.a > 0.5) { bg = c.a < 1 ? blend(c, artboardBg) : c; bgEl = n; break; }
       }
       if (bg === "skip") continue;
       bg ||= artboardBg;
       const size = parseFloat(cs.fontSize);
       const large = size >= 24 || (size >= 18.6 && +cs.fontWeight >= 700);
+      const need = large ? 3 : 4.5;
       const visibleFg = fg.a < 1 ? blend(fg, bg) : fg;
-      if (contrast(visibleFg, bg) >= (large ? 3 : 4.5)) continue;
-      const better = candidates.find((c) => contrast(c, bg) >= 4.5) || [...candidates].sort((a, b) => contrast(b, bg) - contrast(a, bg))[0];
+      if (contrast(visibleFg, bg) >= need) continue;
       const target = built.node.querySelector(`[data-rl-n="${textEl.getAttribute("data-rl-n")}"]`);
-      if (!target || !better) continue;
+      if (!target) continue;
+      // Light text on a coloured fill (a button, a badge, the active nav item): deepen the fill, keep the text.
+      const bgTarget = bgEl && bgEl !== node && built.node.querySelector(`[data-rl-n="${bgEl.getAttribute("data-rl-n")}"]`);
+      const deeper = lum(visibleFg) > 0.6 && bgTarget && Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b) > 40
+        ? shiftToContrast(bg, visibleFg, need, { toward: 0, maxStep: 0.4 }) : null;
+      if (deeper) { bgTarget.style.setProperty("background-color", hex(deeper), "important"); fixes++; continue; }
+      // Otherwise the same hue, darker or lighter; a neutral token only as a last resort.
+      const better = shiftToContrast(visibleFg, bg, need) ||
+        candidates.find((c) => contrast(c, bg) >= need) || [...candidates].sort((a, b) => contrast(b, bg) - contrast(a, bg))[0];
+      if (!better) continue;
       target.style.setProperty("color", hex(better), "important");
       fixes++;
     }
