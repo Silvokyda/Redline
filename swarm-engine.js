@@ -1532,7 +1532,6 @@
 .hud .dots i{display:block;width:18px;height:18px;margin-left:-5px;border-radius:50%;border:2px solid #1e1e1e;font:700 9px/14px Inter,system-ui,sans-serif;font-style:normal;text-align:center;color:#fff;transition:background .3s}
 .hud .txt,.hud .status{display:flex;align-items:center;gap:7px;color:#cfcfcf;font-variant-numeric:tabular-nums}
 .hud .txt b{color:#fff;font-weight:600}
-.hud .credit{max-width:144px;color:#a9a9a9;font:400 9px/1.2 Inter,system-ui,-apple-system,sans-serif;white-space:normal}
 .hud .sep{width:1px;height:12px;background:#444}
 .hud .bar{width:64px;height:3px;border-radius:2px;background:#3a3a3a;overflow:hidden}
 .hud .bar i{display:block;height:100%;width:0;background:#0D99FF;transition:width .35s ease}
@@ -1654,7 +1653,6 @@
 <div class="hud">
   <div class="dots"></div>
   <div class="txt"><span class="status">Scanning page…</span></div>
-  <span class="credit" title="Swarm Rebuild engine by Dhvanil Patel; Swarm motion design by Joel Califa">Swarm motion: Joel Califa · Engine: Dhvanil Patel</span>
   <div class="bar"><i></i></div>
   <button data-a="tour" class="on" aria-pressed="true" title="Auto-scroll while the swarm builds">Auto-scroll on</button>
   <button data-a="speed" title="Build speed">1×</button>

@@ -40,6 +40,8 @@
   #status { font-size: .9rem; }
   #status.ok { color: var(--ok); } #status.err { color: var(--red); }
   .privacy { color: var(--muted); font-size: .85rem; }
+  .attribution { margin-top: .6rem; color: var(--muted); font-size: .8rem; }
+  .attribution a { color: inherit; }
   .skill-list { display: grid; gap: .65rem; }
   .skill-row { display: flex; align-items: start; justify-content: space-between; gap: .75rem; padding: .75rem; border: 1px solid var(--line); border-radius: 8px; }
   .skill-row strong { display: block; font-size: .95rem; }
@@ -117,6 +119,7 @@
   </form>
 
 <p class="privacy">Your key and installed skills are stored only in this browser (chrome.storage.local). When you request an AI redesign, your selected provider receives the screenshot, page summary, and chosen skill instructions. Quick fixes never leave your browser.</p>
+<p class="attribution">Cursor rebuild based on <a href="https://github.com/DhvanilPatel/swarm-cursors" target="_blank" rel="noopener noreferrer">Swarm Rebuild by Dhvanil Patel</a>; cursor motion design by Joel Califa, used with permission.</p>
 </main>
 <script src="design-skills.js"></script>
 <script src="redline-options.js"></script>
